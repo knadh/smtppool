@@ -257,9 +257,6 @@ func (e *Email) categorizeAttachments() (htmlRelated, others []Attachment) {
 // Bytes converts the Email object to a []byte representation, including all
 // needed MIMEHeaders, boundaries, etc.
 func (e *Email) Bytes() ([]byte, error) {
-	// TODO: better guess buffer size
-	buff := bytes.NewBuffer(make([]byte, 0, 4096))
-
 	headers, err := e.msgHeaders()
 	if err != nil {
 		return nil, err
@@ -277,6 +274,16 @@ func (e *Email) Bytes() ([]byte, error) {
 		// the only message body.
 		isRelated = len(htmlAttachments) > 0
 	)
+
+	// Allow for headers and quoted-printable expansion. Each attachment
+	// adds part headers, a boundary and CRLF after each base64 line.
+	body := len(e.Text) + len(e.HTML)
+	size := 1024 + body + body/10
+	for _, a := range e.Attachments {
+		n := base64.StdEncoding.EncodedLen(len(a.Content))
+		size += 512 + n + 2*((n+MaxLineLength-1)/MaxLineLength)
+	}
+	buff := bytes.NewBuffer(make([]byte, 0, max(4096, size)))
 
 	// w owns the top-level MIME container. Related content becomes the root
 	// only when the message does not need a mixed or alternative parent.

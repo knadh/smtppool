@@ -87,6 +87,67 @@ func TestEmailText(t *testing.T) {
 	}
 }
 
+func TestEmailBytesPreallocation(t *testing.T) {
+	e := prepareEmail()
+	e.Text = bytes.Repeat([]byte("a"), 4096)
+	e.HTML = bytes.Repeat([]byte("<p>hello</p>"), 512)
+
+	// End on a full base64 line, well above the minimum buffer size.
+	if _, err := e.Attach(bytes.NewReader(make([]byte, 57*2048)), "file.bin", ""); err != nil {
+		t.Fatal(err)
+	}
+	before, err := e.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One more byte needs four base64 characters and a trailing CRLF.
+	e.Attachments[0].Content = append(e.Attachments[0].Content, 0)
+	after, err := e.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cap(after) - cap(before); got != 6 {
+		t.Errorf("buffer capacity increased by %d bytes, want 6", got)
+	}
+}
+
+func FuzzEmailBytes(f *testing.F) {
+	// 57 raw bytes fill one base64 line. A heavily escaped body forces
+	// the buffer to grow beyond the initial estimate.
+	for _, n := range []int{0, 1, 2, 3, 56, 57, 58, 4096} {
+		f.Add([]byte("hello\n"), bytes.Repeat([]byte{0xff}, n))
+	}
+	f.Add(bytes.Repeat([]byte("日本語="), 1024), []byte("attachment"))
+
+	f.Fuzz(func(t *testing.T, text, data []byte) {
+		if len(text) == 0 || len(text)+len(data) > 128<<10 {
+			t.Skip()
+		}
+		// Use LF in the input and expect CRLF after MIME encoding.
+		e := prepareEmail()
+		e.Text = bytes.ReplaceAll(text, []byte("\r"), []byte("\n"))
+		if _, err := e.Attach(bytes.NewReader(data), "file.bin", ""); err != nil {
+			t.Fatal(err)
+		}
+		msg := basicTests(t, e)
+		parts, err := parseMIMEParts(textproto.MIMEHeader(msg.Header), msg.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(parts) != 2 {
+			t.Fatalf("got %d parts, want 2", len(parts))
+		}
+		want := bytes.ReplaceAll(e.Text, []byte("\n"), []byte("\r\n"))
+		if !bytes.Equal(parts[0].body, want) {
+			t.Error("text changed during round trip")
+		}
+		if !bytes.Equal(parts[1].body, data) {
+			t.Error("attachment changed during round trip")
+		}
+	})
+}
+
 func TestEmailLongReferences(t *testing.T) {
 	for _, count := range []int{0, 1, 8, 15, 20, 200} {
 		for _, idBytes := range []int{30, 66, 74, 75, 76, 77, 78, 90, 130, 990} {
