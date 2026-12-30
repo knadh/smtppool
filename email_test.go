@@ -919,6 +919,45 @@ d-printable decoding.</div>
 	}
 }
 
+func TestSinglePartEmailFromReader(t *testing.T) {
+	text := "Bécassine = a very long line that has to be wrapped when it is encoded as quoted-printable.\r\n"
+	for _, tt := range []struct{ encoding, body string }{
+		{"8bit", text},
+		{"quoted-printable", "B=C3=A9cassine =3D a very long line that has to be wrapped when it is enco=\r\n" +
+			"ded as quoted-printable.\r\n"},
+		{"base64", "QsOpY2Fzc2luZSA9IGEgdmVyeSBsb25nIGxpbmUgdGhhdCBoYXMgdG8gYmUgd3JhcHBlZCB3aGVu\r\n" +
+			"IGl0IGlzIGVuY29kZWQgYXMgcXVvdGVkLXByaW50YWJsZS4NCg==\r\n"},
+	} {
+		for _, encoding := range []string{tt.encoding, strings.ToUpper(tt.encoding)} {
+			raw := "Subject: Test\r\nContent-Type: text/plain; charset=UTF-8\r\n" +
+				"Content-Transfer-Encoding: " + encoding + "\r\n\r\n" + tt.body
+			e, err := NewEmailFromReader(strings.NewReader(raw))
+			if err != nil {
+				t.Fatalf("%s: error creating email: %s", encoding, err)
+			}
+			if string(e.Text) != text {
+				t.Errorf("%s: incorrect text: %#q != %#q", encoding, e.Text, text)
+			}
+		}
+	}
+
+	// What Bytes() writes has to be read back unchanged.
+	for _, ex := range []Email{{Text: []byte(text)}, {HTML: []byte("<p>" + text)}} {
+		ex.From = "test@example.com"
+		raw, err := ex.Bytes()
+		if err != nil {
+			t.Fatal("Failed to render message: ", err)
+		}
+		e, err := NewEmailFromReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal("Error creating email: ", err)
+		}
+		if !bytes.Equal(e.Text, ex.Text) || !bytes.Equal(e.HTML, ex.HTML) {
+			t.Errorf("Incorrect round trip: %#q, %#q != %#q, %#q", e.Text, e.HTML, ex.Text, ex.HTML)
+		}
+	}
+}
+
 func Test_base64Wrap(t *testing.T) {
 	file := "I'm a file long enough to force the function to wrap a\n" +
 		"couple of lines, but I stop short of the end of one line and\n" +

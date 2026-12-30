@@ -449,17 +449,9 @@ func parseMIMEParts(hs textproto.MIMEHeader, b io.Reader) ([]*part, error) {
 				}
 				ps = append(ps, sps...)
 			} else {
-				var reader io.Reader
-				reader = p
-
-				const cte = HdrContentTransferEncoding
-				if p.Header.Get(cte) == contentEncBase64 {
-					reader = base64.NewDecoder(base64.StdEncoding, reader)
-				}
-
 				// Otherwise, just append the part to the list
 				// Copy the part data into the buffer
-				if _, err := io.Copy(&buf, reader); err != nil {
+				if _, err := io.Copy(&buf, decodeBody(p.Header, p)); err != nil {
 					return ps, err
 				}
 				ps = append(ps, &part{body: buf.Bytes(), header: p.Header})
@@ -468,12 +460,24 @@ func parseMIMEParts(hs textproto.MIMEHeader, b io.Reader) ([]*part, error) {
 	} else {
 		// If it is not a multipart email, parse the body content as a single "part"
 		var buf bytes.Buffer
-		if _, err := io.Copy(&buf, b); err != nil {
+		if _, err := io.Copy(&buf, decodeBody(hs, b)); err != nil {
 			return ps, err
 		}
 		ps = append(ps, &part{body: buf.Bytes(), header: hs})
 	}
 	return ps, nil
+}
+
+// decodeBody returns a reader that undoes the Content-Transfer-Encoding of a body.
+// multipart.Reader already decodes quoted-printable parts and removes their header.
+func decodeBody(header textproto.MIMEHeader, body io.Reader) io.Reader {
+	switch strings.ToLower(header.Get(HdrContentTransferEncoding)) {
+	case contentEncBase64:
+		return base64.NewDecoder(base64.StdEncoding, body)
+	case contentEncQuotedPrintable:
+		return quotedprintable.NewReader(body)
+	}
+	return body
 }
 
 // Attach is used to attach content from an io.Reader to the email.
